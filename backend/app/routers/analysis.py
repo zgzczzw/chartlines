@@ -24,7 +24,11 @@ async def run_analyze(req: AnalyzeRequest, db: AsyncSession = Depends(get_db)):
     # 获取全局参数
     result = await db.execute(select(SystemSetting))
     settings = {r.key: r.value for r in result.scalars().all()}
-    params = {"detection_sensitivity": settings.get("detection_sensitivity", "medium")}
+    params = {
+        "detection_sensitivity": settings.get("detection_sensitivity", "medium"),
+        "min_strength": float(settings.get("min_strength", "0.3")),
+        "min_confidence": float(settings.get("min_confidence", "0.5")),
+    }
 
     return await analyze(db, req.symbol, req.timeframe, klines, params)
 

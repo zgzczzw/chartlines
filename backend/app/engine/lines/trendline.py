@@ -14,6 +14,9 @@ from app.models import DetectedLine
 
 TOUCH_TOLERANCE = 0.012  # 触点价格允许偏差 1.2%
 MAX_RESIDUAL = 0.015     # 线性回归最大允许残差
+RECENCY_THRESHOLD = 0.4  # 最后触点必须在 K 线总数的后 60% 以内
+DEDUP_SLOPE_TOL = 0.15   # 斜率相对差异 15% 内视为同一簇
+DEDUP_PRICE_TOL = 0.02   # 中点价格相对差异 2% 内视为同一簇
 
 
 class TrendlineDetector(LineDetector):
@@ -72,6 +75,10 @@ def _detect_trendlines(klines: list[dict], swing_indices: list[int],
 
         valid_touches = sorted(set(valid_touches))
 
+        # 近期相关性过滤：最后触点必须在总 K 线数的后 60%
+        if valid_touches[-1] < RECENCY_THRESHOLD * len(klines):
+            continue
+
         # 重新拟合所有有效触点，过滤残差过大的
         all_pts = [(float(idx), klines[idx][price_key]) for idx in valid_touches]
         fit2 = fit_line(all_pts)
@@ -104,4 +111,39 @@ def _detect_trendlines(klines: list[dict], swing_indices: list[int],
             expired=False,
         ))
 
-    return results
+    return _deduplicate(results, len(klines))
+
+
+def _deduplicate(lines: list[DetectedLine], total_klines: int) -> list[DetectedLine]:
+    """
+    将斜率相近、中点价格相近的线归为同一簇，每簇只保留 strength 最高的一条。
+    """
+    if len(lines) < 2:
+        return lines
+
+    mid_x = total_klines / 2.0
+    sorted_lines = sorted(lines, key=lambda l: l.strength, reverse=True)
+    used = set()
+    kept = []
+
+    for i, line_i in enumerate(sorted_lines):
+        if i in used:
+            continue
+        slope_i = line_i.params.get("slope", 0)
+        price_i = price_on_line(slope_i, line_i.params.get("intercept", 0), mid_x)
+        kept.append(line_i)
+
+        for j in range(i + 1, len(sorted_lines)):
+            if j in used:
+                continue
+            line_j = sorted_lines[j]
+            slope_j = line_j.params.get("slope", 0)
+            price_j = price_on_line(slope_j, line_j.params.get("intercept", 0), mid_x)
+
+            slope_diff = abs(slope_i - slope_j) / (abs(slope_i) + 1e-10)
+            price_diff = abs(price_i - price_j) / (abs(price_i) + 1e-10)
+
+            if slope_diff < DEDUP_SLOPE_TOL and price_diff < DEDUP_PRICE_TOL:
+                used.add(j)
+
+    return kept
